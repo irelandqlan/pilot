@@ -554,7 +554,7 @@ dependencies = [
 
 [[package]]
 name = "pilot"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "evdev",
  "gtk4",

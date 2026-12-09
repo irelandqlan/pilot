@@ -68,7 +68,7 @@ cmd_abort() {
 
     # 1. Restore uncommitted changes to release version files
     echo "==> Restoring uncommitted release file changes..."
-    git checkout -- Cargo.toml pilot.spec data/io.github.irelandqlan.Pilot.metainfo.xml 2>/dev/null || true
+    git checkout -- Cargo.toml Cargo.lock data/io.github.irelandqlan.Pilot.metainfo.xml 2>/dev/null || true
 
     # 2. Check if current HEAD has an unpushed release bump commit
     local current_branch
@@ -204,9 +204,6 @@ cmd_create() {
 
     echo "==> Updating version to ${version} in Cargo.toml..."
     sed -i -E 's/^version = "[^"]*"/version = "'"${version}"'"/' Cargo.toml
-    if [ -f "pilot.spec" ]; then
-        sed -i -E 's/^Version:\s+[0-9.]+/Version:        '"${version}"'/' pilot.spec
-    fi
     cargo check --quiet
 
     local today
@@ -220,9 +217,9 @@ cmd_create() {
 
     # Commit version bump if there are changes
     git update-index -q --refresh 2>/dev/null || true
-    if ! git diff --quiet HEAD -- Cargo.toml pilot.spec "$metainfo"; then
+    if ! git diff --quiet HEAD -- Cargo.toml Cargo.lock "$metainfo"; then
         echo "==> Committing release bump..."
-        git commit -m "chore: bump version to ${version}" Cargo.toml pilot.spec "$metainfo"
+        git commit -m "chore: bump version to ${version}" Cargo.toml Cargo.lock "$metainfo"
     else
         echo "==> Version files already up to date for ${version}, no commit needed."
     fi

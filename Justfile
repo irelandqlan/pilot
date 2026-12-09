@@ -12,8 +12,6 @@ help:
     @echo ""
     @echo "Application & Packaging:"
     @echo "  just run [native|flatpak] [args]    Launch Pilot GUI (native cargo or Flatpak)"
-    @echo "  just pkg native rpm                 Build Fedora RPM package in dist/"
-    @echo "  just pkg native install             Install built RPM onto host with dnf"
     @echo "  just pkg flatpak install            Build & install Flatpak package locally"
     @echo "  just pkg flatpak bundle             Build standalone .flatpak bundle in dist/"
     @echo ""
@@ -82,7 +80,7 @@ service action="status":
 
 # -- Packaging & Distribution ------------------------------------------------
 
-# Package management (native rpm|install, flatpak bundle|install)
+# Package management (flatpak bundle|install)
 pkg target="help" action="" *args="":
     ./scripts/pkg.sh {{target}} {{action}} {{args}}
 
@@ -121,12 +119,6 @@ flatpak-bundle: (pkg "flatpak" "bundle")
 
 [private]
 flatpak-run: (run "flatpak")
-
-[private]
-rpm: (pkg "native" "rpm")
-
-[private]
-rpm-install: (pkg "native" "install")
 
 [private]
 abort-release version="": (release "abort" version)

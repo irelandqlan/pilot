@@ -484,11 +484,12 @@ class VoiceDaemon:
             except Exception as e:
                 logger.warning(f"Audio cleanup warning: {e}")
 
-            debug_path = str(Path(__file__).resolve().parent / "debug_last_voice.wav")
-            try:
-                shutil.copyfile(wav_path, debug_path)
-            except Exception:
-                pass
+            if os.environ.get("PILOT_DEBUG_AUDIO") == "1":
+                debug_path = os.path.join(self.temp_dir, "pilot_debug_last_voice.wav")
+                try:
+                    shutil.copyfile(wav_path, debug_path)
+                except Exception:
+                    pass
 
             t0 = time.time()
             with self.transcribe_lock:

@@ -56,7 +56,7 @@ It pairs low-latency background input and speech daemons with a native Libadwait
 
 ## Installation
 
-### Flatpak (Recommended)
+### Flatpak
 Build and install Pilot into your user Flatpak environment:
 ```bash
 just flatpak
@@ -68,15 +68,6 @@ Run with:
 flatpak run io.github.irelandqlan.Pilot
 # or via command runner
 just flatpak-run
-```
-
-### Fedora / RHEL RPM Package
-Build and install Pilot as a native tracked RPM package:
-```bash
-just rpm-install
-# or manually:
-just rpm
-sudo dnf install dist/pilot-*.rpm
 ```
 
 ## Quick Start

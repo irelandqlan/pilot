@@ -9,12 +9,16 @@ pilot/
 ├── Cargo.toml / Cargo.lock       # Rust build specification
 ├── Justfile                      # Command runner for development and release workflows
 ├── io.github.irelandqlan.Pilot.yml  # Flatpak application manifest
-├── pilot.spec                    # Fedora / RHEL RPM package spec
 ├── config.toml                   # Master default configuration file
 ├── src/                          # Native Rust GUI & Remote Controller Engine
-│   ├── main.rs                   # GTK4 / Libadwaita interface & app lifecycle
-│   ├── remote.rs                 # Native evdev grabber, mouse physics & uinput engine
-│   └── supervisor.rs             # Process supervisor for child workers
+│   ├── main.rs                   # App entry point, resources & signal lifecycle
+│   ├── config.rs                 # TOML config schema, presets & layer helpers
+│   ├── mouse.rs                  # Virtual mouse physics & hold-to-scroll engine
+│   ├── remote.rs                 # Native evdev grabber & uinput action dispatcher
+│   ├── shell_bridge.rs           # Optional GNOME Shell extension D-Bus bridge
+│   ├── supervisor.rs             # Diff-based background worker supervisor
+│   ├── system_actions.rs         # Flatpak/host system actions & portal helpers
+│   └── ui.rs                     # GTK4 / Libadwaita instant-apply Settings UI
 ├── data/                         # GResource bundle, icons, udev rule, & .desktop launcher
 │   ├── resources.gresource.xml   # GResource manifest for bundled SVGs
 │   ├── 70-pilot-uinput.rules     # Udev permission rule for /dev/uinput
@@ -77,15 +81,6 @@ just flatpak-run
 just flatpak-bundle
 ```
 
-### Fedora RPM
-```bash
-# Build and install RPM locally
-just rpm-install
-
-# Or build RPM package in dist/
-just rpm
-```
-
 ---
 
 ## Managing Processes & Services
@@ -116,7 +111,7 @@ just merge-to-master
 
 ### Creating Releases
 
-Automate version bumping across `Cargo.toml`, `pilot.spec`, and AppStream metadata, with Git tagging and publishing:
+Automate version bumping across `Cargo.toml`, `Cargo.lock`, and AppStream metadata, with Git tagging and publishing:
 ```bash
-just release 0.2.0
+just release 0.3.0
 ```

@@ -22,7 +22,6 @@ sudo cp data/70-pilot-uinput.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
 sudo udevadm trigger
 ```
-*(Note: Installing via the RPM package automatically installs and activates this udev rule).*
 
 ### 3. Audio & Voice Dictation
 - PipeWire and WirePlumber for capturing the remote's microphone stream.
@@ -30,9 +29,9 @@ sudo udevadm trigger
 
 ---
 
-## Installation Methods
+## Installation
 
-### Option A: Flatpak Installation (Recommended)
+### Flatpak
 
 Pilot integrates seamlessly with GNOME Quick Settings "Background Apps" when running as a Flatpak:
 
@@ -52,19 +51,6 @@ just flatpak-bundle
 ```
 The resulting bundle is written to `dist/pilot-v<version>.flatpak`.
 
-### Option B: Fedora / RHEL RPM Package
-
-Build and install as a native system RPM:
-
-```bash
-# Build and install in one step
-just rpm-install
-
-# Or manually:
-just rpm
-sudo dnf install dist/pilot-*.rpm
-```
-
 ---
 
 ## Verifying Status
@@ -81,12 +67,6 @@ just status
 
 ## Uninstallation
 
-### Flatpak
 ```bash
 flatpak uninstall io.github.irelandqlan.Pilot
-```
-
-### RPM
-```bash
-sudo dnf remove pilot
 ```

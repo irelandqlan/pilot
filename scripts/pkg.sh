@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
 # Pilot Packaging Utility
-# Handles Native (RPM, Install, Run) and Flatpak (Bundle, Install, Run) targets.
+# Handles Flatpak (Bundle, Install, Run) and Native development run targets.
 
 set -euo pipefail
 
 usage() {
     local code="${1:-0}"
     cat << 'EOF'
-Usage: just pkg <native | flatpak> <subcommand>
-
-Native targets:
-  just pkg native rpm       Build Fedora RPM package (.rpm) in dist/
-  just pkg native install   Install built RPM package onto the host via dnf
+Usage: just pkg flatpak <subcommand>
 
 Flatpak targets:
   just pkg flatpak install  Build and install Flatpak package locally into user environment
@@ -47,43 +43,6 @@ cmd_flatpak_run() {
     flatpak run io.github.irelandqlan.Pilot "$@"
 }
 
-# --- Native Subcommands ---
-
-cmd_native_rpm() {
-    local version
-    version=$(grep '^version =' Cargo.toml | head -n1 | cut -d'"' -f2)
-    echo "==> Packaging Pilot v${version} RPM..."
-    local build_dir="$(pwd)/build/rpm"
-    rm -rf "${build_dir}"
-    mkdir -p "${build_dir}/"{BUILD,RPMS,SOURCES,SPECS,SRPMS} dist
-    local tarball="${build_dir}/SOURCES/pilot-${version}.tar.gz"
-    tar --exclude-vcs --exclude="./target" --exclude="./venv" --exclude="./build" --exclude="./dist" --exclude="./models" \
-        --transform "s,^\.,pilot-${version}," -czf "${tarball}" .
-    rpmbuild --define "_topdir ${build_dir}" -ba pilot.spec
-    cp "${build_dir}/RPMS/"*/*.rpm dist/
-    echo ""
-    echo "Pilot RPM built successfully in dist/:"
-    ls -lh dist/*.rpm
-}
-
-cmd_native_install() {
-    cmd_native_rpm
-    local rpm_file
-    rpm_file=$(ls -t dist/pilot-*.rpm 2>/dev/null | head -n1)
-    if [ -z "$rpm_file" ]; then
-        echo "Error: No RPM file found in dist/"
-        exit 1
-    fi
-    echo "==> Installing ${rpm_file} via dnf..."
-    sudo dnf install -y --nogpgcheck "${rpm_file}"
-    echo "Pilot installed! Launch with 'pilot' or manage with 'just service status'."
-}
-
-cmd_native_run() {
-    echo "==> Running native release build..."
-    cargo run --release -- "$@"
-}
-
 # --- Dispatcher ---
 
 TARGET="${1:-help}"
@@ -94,18 +53,6 @@ if [ -n "$ACTION" ]; then
 fi
 
 case "$TARGET" in
-    native)
-        case "$ACTION" in
-            rpm|"")        cmd_native_rpm ;;
-            install)       cmd_native_install ;;
-            run)           cmd_native_run "$@" ;;
-            help|--help|-h) usage ;;
-            *)
-                echo "Error: Unknown native action: $ACTION"
-                usage 1
-                ;;
-        esac
-        ;;
     flatpak)
         case "$ACTION" in
             bundle)        cmd_flatpak_bundle ;;
@@ -118,10 +65,8 @@ case "$TARGET" in
                 ;;
         esac
         ;;
-    # Shortcuts for convenience
-    rpm)      cmd_native_rpm ;;
     bundle)   cmd_flatpak_bundle ;;
-    install)  cmd_native_install ;;
+    install)  cmd_flatpak_install ;;
     run)      cmd_flatpak_run "$@" ;;
     help|--help|-h)
         usage
