@@ -1,6 +1,11 @@
+use crate::mouse::{parse_mouse_dir, MouseDirection, MouseEngine};
+use crate::system_actions::{
+    execute_control_center, execute_host_command, execute_lock_screen, execute_suspend,
+    execute_toggle_screen, get_quick_settings_key_combo,
+};
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
 use evdev::{AttributeSet, EventType, InputEvent, Key, RelativeAxisType};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
@@ -8,186 +13,6 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MouseDirection {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-pub fn parse_mouse_dir(a: &str) -> Option<MouseDirection> {
-    match a {
-        "mouse:move_up" | "action:mouse_move_up" => Some(MouseDirection::Up),
-        "mouse:move_down" | "action:mouse_move_down" => Some(MouseDirection::Down),
-        "mouse:move_left" | "action:mouse_move_left" => Some(MouseDirection::Left),
-        "mouse:move_right" | "action:mouse_move_right" => Some(MouseDirection::Right),
-        _ => None,
-    }
-}
-
-pub struct MouseEngine {
-    uinput: Arc<Mutex<VirtualDevice>>,
-    config_arc: Arc<RwLock<crate::AppConfig>>,
-    active_directions: Arc<Mutex<HashSet<MouseDirection>>>,
-    press_start: Arc<Mutex<Option<Instant>>>,
-    running: Arc<AtomicBool>,
-}
-
-impl MouseEngine {
-    pub fn new(
-        uinput: Arc<Mutex<VirtualDevice>>,
-        config_arc: Arc<RwLock<crate::AppConfig>>,
-    ) -> Self {
-        Self {
-            uinput,
-            config_arc,
-            active_directions: Arc::new(Mutex::new(HashSet::new())),
-            press_start: Arc::new(Mutex::new(None)),
-            running: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    pub fn start_motion(&self, dir: MouseDirection) {
-        let mut dirs = self.active_directions.lock().unwrap();
-        if dirs.is_empty() {
-            let mut start = self.press_start.lock().unwrap();
-            *start = Some(Instant::now());
-        }
-        dirs.insert(dir);
-
-        if !self.running.load(Ordering::SeqCst) {
-            self.running.store(true, Ordering::SeqCst);
-
-            let uinput_c = self.uinput.clone();
-            let dirs_c = self.active_directions.clone();
-            let start_c = self.press_start.clone();
-            let running_c = self.running.clone();
-            let cfg_c = self.config_arc.clone();
-
-            std::thread::spawn(move || {
-                while running_c.load(Ordering::SeqCst) {
-                    let tick_start = Instant::now();
-                    let (base_speed, max_speed, accel_rate, poll_rate) = {
-                        let cfg = cfg_c.read().unwrap();
-                        (
-                            cfg.mouse.base_speed,
-                            cfg.mouse.max_speed,
-                            cfg.mouse.acceleration,
-                            Duration::from_millis(cfg.mouse.poll_rate_ms.max(5)),
-                        )
-                    };
-
-                    let (dx, dy) = {
-                        let active = dirs_c.lock().unwrap();
-                        if active.is_empty() {
-                            running_c.store(false, Ordering::SeqCst);
-                            break;
-                        }
-                        let elapsed = start_c
-                            .lock()
-                            .unwrap()
-                            .map(|s| s.elapsed().as_secs_f64())
-                            .unwrap_or(0.0);
-
-                        let speed = (base_speed * accel_rate.powf(elapsed * 7.0)).min(max_speed);
-                        let mut x = 0.0;
-                        let mut y = 0.0;
-                        if active.contains(&MouseDirection::Left) {
-                            x -= speed;
-                        }
-                        if active.contains(&MouseDirection::Right) {
-                            x += speed;
-                        }
-                        if active.contains(&MouseDirection::Up) {
-                            y -= speed;
-                        }
-                        if active.contains(&MouseDirection::Down) {
-                            y += speed;
-                        }
-                        (x as i32, y as i32)
-                    };
-
-                    if dx != 0 || dy != 0 {
-                        let mut events = Vec::with_capacity(2);
-                        if dx != 0 {
-                            events.push(InputEvent::new(
-                                EventType::RELATIVE,
-                                RelativeAxisType::REL_X.0,
-                                dx,
-                            ));
-                        }
-                        if dy != 0 {
-                            events.push(InputEvent::new(
-                                EventType::RELATIVE,
-                                RelativeAxisType::REL_Y.0,
-                                dy,
-                            ));
-                        }
-                        if let Ok(mut u) = uinput_c.lock() {
-                            let _ = u.emit(&events);
-                        }
-                    }
-
-                    let spent = tick_start.elapsed();
-                    if spent < poll_rate {
-                        std::thread::sleep(poll_rate - spent);
-                    }
-                }
-            });
-        }
-    }
-
-    pub fn stop_motion(&self, dir: MouseDirection) {
-        let mut dirs = self.active_directions.lock().unwrap();
-        dirs.remove(&dir);
-        if dirs.is_empty() {
-            self.running.store(false, Ordering::SeqCst);
-            let mut start = self.press_start.lock().unwrap();
-            *start = None;
-        }
-    }
-
-    pub fn stop_all(&self) {
-        let mut dirs = self.active_directions.lock().unwrap();
-        dirs.clear();
-        self.running.store(false, Ordering::SeqCst);
-        let mut start = self.press_start.lock().unwrap();
-        *start = None;
-    }
-
-    pub fn click(&self, btn: Key) {
-        if let Ok(mut u) = self.uinput.lock() {
-            let _ = u.emit(&[InputEvent::new(EventType::KEY, btn.code(), 1)]);
-        }
-        std::thread::sleep(Duration::from_millis(45));
-        if let Ok(mut u) = self.uinput.lock() {
-            let _ = u.emit(&[InputEvent::new(EventType::KEY, btn.code(), 0)]);
-        }
-    }
-
-    pub fn drag_toggle(&self) {
-        static DRAGGING: AtomicBool = AtomicBool::new(false);
-        let was_dragging = DRAGGING.load(Ordering::SeqCst);
-        let now_dragging = !was_dragging;
-        DRAGGING.store(now_dragging, Ordering::SeqCst);
-        let val = if now_dragging { 1 } else { 0 };
-        if let Ok(mut u) = self.uinput.lock() {
-            let _ = u.emit(&[InputEvent::new(EventType::KEY, Key::BTN_LEFT.code(), val)]);
-        }
-    }
-
-    pub fn scroll(&self, delta: i32) {
-        if let Ok(mut u) = self.uinput.lock() {
-            let _ = u.emit(&[InputEvent::new(
-                EventType::RELATIVE,
-                RelativeAxisType::REL_WHEEL.0,
-                delta,
-            )]);
-        }
-    }
-}
 
 pub fn create_virtual_input_device() -> Result<VirtualDevice, std::io::Error> {
     let mut keys = AttributeSet::<Key>::new();
@@ -599,6 +424,7 @@ pub fn execute_action(
     mouse: &MouseEngine,
     active_mode: &Arc<Mutex<String>>,
     config_arc: &Arc<RwLock<crate::AppConfig>>,
+    shell: &crate::shell_bridge::ShellBridge,
 ) {
     let trimmed = action.trim();
     if trimmed.is_empty() {
@@ -606,11 +432,7 @@ pub fn execute_action(
     }
 
     if let Some(cmd) = trimmed.strip_prefix("exec:") {
-        let _ = Command::new("sh")
-            .args(["-c", cmd])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        execute_host_command(cmd);
         return;
     }
 
@@ -634,42 +456,116 @@ pub fn execute_action(
         trimmed
     };
 
-    let (sound_enabled, notif_enabled, available_modes, scroll_step) = {
+    let (sound_enabled, notif_enabled, osd_enabled, available_modes, scroll_step, media_apps, browser_apps) = {
         let cfg = config_arc.read().unwrap();
         (
             cfg.general.sound_feedback,
             cfg.general.notifications,
+            cfg.general.osd_feedback,
             crate::get_available_modes(&cfg),
             cfg.mouse.scroll_step,
+            cfg.general.media_apps.clone(),
+            cfg.general.browser_apps.clone(),
         )
     };
 
+    let apply_mode_change = |target: &str| {
+        let icon = {
+            let cfg = config_arc.read().unwrap();
+            crate::get_mode_icon(&cfg, target)
+        };
+        let title = crate::get_mode_title(target);
+
+        if sound_enabled {
+            play_sound(target);
+        }
+        if osd_enabled {
+            shell.show_osd(&icon, &title);
+        }
+        if notif_enabled {
+            show_mode_notification(target, config_arc);
+        }
+
+        shell.set_pilot_state(target, &title, true, "idle");
+    };
+
     match act {
+        "smart_ok" => {
+            let use_space = match shell.get_context() {
+                Some(ctx) => ctx.should_use_space(&media_apps),
+                None => true, // Fallback when extension isn't running: Space
+            };
+            if use_space {
+                emit_key(uinput, Key::KEY_SPACE);
+            } else {
+                emit_key(uinput, Key::KEY_ENTER);
+            }
+        }
+        "smart_ok_alt" => {
+            let use_space = match shell.get_context() {
+                Some(ctx) => !ctx.should_use_space(&media_apps),
+                None => false, // Fallback when extension isn't running: Enter
+            };
+            if use_space {
+                emit_key(uinput, Key::KEY_SPACE);
+            } else {
+                emit_key(uinput, Key::KEY_ENTER);
+            }
+        }
+        "smart_back" => {
+            if let Some(ctx) = shell.get_context() {
+                if ctx.quick_settings {
+                    if !shell.close_quick_settings() {
+                        emit_key(uinput, Key::KEY_ESC);
+                    }
+                } else if ctx.overview {
+                    if !shell.close_overview() {
+                        emit_key(uinput, Key::KEY_ESC);
+                    }
+                } else if ctx.is_back_navigable_app(&browser_apps) {
+                    emit_key_combo(uinput, "KEY_LEFTALT+KEY_LEFT");
+                } else {
+                    emit_key(uinput, Key::KEY_ESC);
+                }
+            } else {
+                // Fallback when extension isn't running: Escape
+                emit_key(uinput, Key::KEY_ESC);
+            }
+        }
+        "toggle_overview" => {
+            if !shell.toggle_overview() {
+                emit_key(uinput, Key::KEY_LEFTMETA);
+            }
+        }
+        "toggle_tv_mode" => {
+            shell.toggle_tv_mode();
+        }
         "toggle_mode" => {
-            let mut cur = active_mode.lock().unwrap();
-            if let Some(idx) = available_modes.iter().position(|m| m == &*cur) {
-                let next = &available_modes[(idx + 1) % available_modes.len()];
-                *cur = next.clone();
-                if sound_enabled {
-                    play_sound(next);
+            let next_mode = {
+                let mut cur = active_mode.lock().unwrap();
+                if let Some(idx) = available_modes.iter().position(|m| m == &*cur) {
+                    let next = available_modes[(idx + 1) % available_modes.len()].clone();
+                    *cur = next.clone();
+                    Some(next)
+                } else if let Some(first) = available_modes.first() {
+                    let next = first.clone();
+                    *cur = next.clone();
+                    Some(next)
+                } else {
+                    None
                 }
-                if notif_enabled {
-                    show_mode_notification(next, config_arc);
-                }
-            } else if let Some(first) = available_modes.first() {
-                *cur = first.clone();
+            };
+            if let Some(next) = next_mode {
+                apply_mode_change(&next);
             }
         }
         s if s.starts_with("switch_mode:") => {
             let target = s.strip_prefix("switch_mode:").unwrap();
-            let mut cur = active_mode.lock().unwrap();
-            *cur = target.to_string();
-            if sound_enabled {
-                play_sound(target);
+            {
+                let mut cur = active_mode.lock().unwrap();
+                *cur = target.to_string();
             }
-            if notif_enabled {
-                show_mode_notification(target, config_arc);
-            }
+            apply_mode_change(target);
         }
         "play_pause" => emit_key(uinput, Key::KEY_PLAYPAUSE),
         "vol_up" => emit_key(uinput, Key::KEY_VOLUMEUP),
@@ -691,39 +587,44 @@ pub fn execute_action(
         "scroll_up" | "mouse_scroll_up" => mouse.scroll(scroll_step as i32),
         "scroll_down" | "mouse_scroll_down" => mouse.scroll(-(scroll_step as i32)),
 
-        // System actions
+        // System actions (prefer GNOME Shell extension D-Bus methods with clean fallbacks)
         "close_window" => {
-            emit_key_combo(uinput, "KEY_LEFTALT+KEY_F4");
+            if !shell.close_focused_window() {
+                emit_key_combo(uinput, "KEY_LEFTALT+KEY_F4");
+            }
         }
         "quick_settings" => {
-            emit_key_combo(uinput, "KEY_LEFTMETA+KEY_A");
+            if !shell.toggle_quick_settings() {
+                let combo = get_quick_settings_key_combo();
+                emit_key_combo(uinput, &combo);
+            }
+        }
+        "control_center" | "gnome_control_center" | "settings" => {
+            execute_control_center();
         }
         "lock_screen" => {
-            let _ = Command::new("busctl")
-                .args(["--user", "call", "org.gnome.ScreenSaver", "/org/gnome/ScreenSaver", "org.gnome.ScreenSaver", "Lock"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            execute_lock_screen();
         }
-        "screen_off" => {
-            let _ = Command::new("busctl")
-                .args([
-                    "--user", "set-property",
-                    "org.gnome.Mutter.DisplayConfig",
-                    "/org/gnome/Mutter/DisplayConfig",
-                    "org.gnome.Mutter.DisplayConfig",
-                    "PowerSaveMode", "i", "3"
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+        "screen_off" | "toggle_screen" => {
+            if execute_toggle_screen() {
+                // Nudge virtual pointer 1px and back so Mutter unconditionally
+                // resets its idle/DPMS state and never stays stuck blank.
+                if let Ok(mut u) = uinput.lock() {
+                    let _ = u.emit(&[InputEvent::new(
+                        EventType::RELATIVE,
+                        RelativeAxisType::REL_X.0,
+                        1,
+                    )]);
+                    let _ = u.emit(&[InputEvent::new(
+                        EventType::RELATIVE,
+                        RelativeAxisType::REL_X.0,
+                        -1,
+                    )]);
+                }
+            }
         }
         "suspend" => {
-            let _ = Command::new("systemctl")
-                .arg("suspend")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            execute_suspend();
         }
         _ => {}
     }
@@ -754,6 +655,11 @@ pub fn run_remote_controller(
 
     let initial_mode = { config_arc.read().unwrap().general.initial_mode.clone() };
     let active_mode = Arc::new(Mutex::new(initial_mode));
+    let shell_bridge = crate::shell_bridge::ShellBridge::start(
+        stop_flag.clone(),
+        active_mode.clone(),
+        config_arc.clone(),
+    );
 
     while !stop_flag.load(Ordering::SeqCst) {
         let (name_pattern, poll_interval, grab_device) = {
@@ -792,6 +698,11 @@ pub fn run_remote_controller(
         }
 
         crate::set_portal_background_status("Connected");
+        {
+            let cur = active_mode.lock().unwrap().clone();
+            let title = crate::get_mode_title(&cur);
+            shell_bridge.set_pilot_state(&cur, &title, true, "idle");
+        }
 
         let fd = device.as_raw_fd();
         let mut poll_fd = libc::pollfd {
@@ -800,15 +711,119 @@ pub fn run_remote_controller(
             revents: 0,
         };
 
-        // Button state tracking: key_code -> press_start_instant
-        let mut key_presses: HashMap<u16, Instant> = HashMap::new();
+        struct KeyPressState {
+            start: Instant,
+            long_fired: bool,
+            threshold: Duration,
+            has_long_or_dt: bool,
+            long_act: Option<String>,
+            tap_act: Option<String>,
+            dt_act: Option<String>,
+            mouse_dir: Option<MouseDirection>,
+            is_scrolling: bool,
+        }
+
+        // Button state tracking: key_code -> KeyPressState
+        let mut key_presses: HashMap<u16, KeyPressState> = HashMap::new();
         let mut last_released: Option<(u16, Instant)> = None;
+        // Deferred tap when a button also has a double_tap binding: (key_code, release_time, tap_action)
+        let mut pending_tap: Option<(u16, Instant, String)> = None;
+        const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(280);
 
         while !stop_flag.load(Ordering::SeqCst) {
-            // Wait up to 150ms for events so we can check stop_flag and config updates
-            let ret = unsafe { libc::poll(&mut poll_fd, 1, 150) };
+            let scroll_step = {
+                let cfg = config_arc.read().unwrap();
+                cfg.mouse.scroll_step
+            };
+
+            // Calculate poll timeout so we wake up immediately when any pending long press or double-tap window expires
+            let mut min_wait = Duration::from_millis(100);
+            for state in key_presses.values() {
+                if !state.long_fired && state.long_act.is_some() {
+                    let elapsed = state.start.elapsed();
+                    if elapsed < state.threshold {
+                        let rem = state.threshold - elapsed;
+                        if rem < min_wait {
+                            min_wait = rem;
+                        }
+                    } else {
+                        min_wait = Duration::from_millis(0);
+                        break;
+                    }
+                }
+            }
+            if let Some((_, rel_time, _)) = pending_tap {
+                let elapsed = rel_time.elapsed();
+                if elapsed < DOUBLE_TAP_WINDOW {
+                    let rem = DOUBLE_TAP_WINDOW - elapsed;
+                    if rem < min_wait {
+                        min_wait = rem;
+                    }
+                } else {
+                    min_wait = Duration::from_millis(0);
+                }
+            }
+            let poll_timeout_ms = min_wait.as_millis().clamp(5, 100) as i32;
+
+            let ret = unsafe { libc::poll(&mut poll_fd, 1, poll_timeout_ms) };
+
+            // Flush deferred single-tap if its double-tap window expired
+            if !is_test_mode_active() {
+                if let Some((_, rel_time, _)) = pending_tap {
+                    if rel_time.elapsed() >= DOUBLE_TAP_WINDOW {
+                        if let Some((_, _, act)) = pending_tap.take() {
+                            execute_action(
+                                &act,
+                                &uinput,
+                                &mouse,
+                                &active_mode,
+                                &config_arc,
+                                &shell_bridge,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Check if any held button reached its long press threshold
+            if !is_test_mode_active() {
+                for state in key_presses.values_mut() {
+                    if !state.long_fired
+                        && state.long_act.is_some()
+                        && state.start.elapsed() >= state.threshold
+                    {
+                        state.long_fired = true;
+                        if let Some(ref act) = state.long_act {
+                            let act_trimmed = act.trim();
+                            let clean_act = act_trimmed
+                                .strip_prefix("action:")
+                                .or_else(|| act_trimmed.strip_prefix("mouse:"))
+                                .unwrap_or(act_trimmed);
+
+                            if clean_act == "scroll_up" || clean_act == "mouse_scroll_up" {
+                                mouse.start_scroll(scroll_step as i32);
+                                state.is_scrolling = true;
+                            } else if clean_act == "scroll_down" || clean_act == "mouse_scroll_down" {
+                                mouse.start_scroll(-(scroll_step as i32));
+                                state.is_scrolling = true;
+                            } else {
+                                execute_action(
+                                    act,
+                                    &uinput,
+                                    &mouse,
+                                    &active_mode,
+                                    &config_arc,
+                                    &shell_bridge,
+                                );
+                            }
+                        }
+                        last_released = None;
+                    }
+                }
+            }
+
             if ret <= 0 {
-                // Timeout or interrupted, loop to check stop_flag
+                // Timeout or interrupted, loop to check stop_flag and timers
                 continue;
             }
 
@@ -851,37 +866,80 @@ pub fn run_remote_controller(
                             (tap, lp, dt, lp_thresh)
                         };
 
-                        // Check if key corresponds to continuous mouse motion in current mode
                         let mouse_dir = tap_act.as_deref().and_then(parse_mouse_dir);
+                        let has_long_or_dt = lp_act.is_some() || dt_act.is_some();
 
                         if value == 1 {
                             // Key down
-                            key_presses.insert(code, Instant::now());
-                            if let Some(dir) = mouse_dir {
-                                mouse.start_motion(dir);
-                            }
-                        } else if value == 0 {
-                            // Key up
-                            if let Some(dir) = mouse_dir {
-                                mouse.stop_motion(dir);
+                            if key_presses.contains_key(&code) {
+                                // Ignore duplicate / autorepeat key down events
+                                continue;
                             }
 
-                            if let Some(press_time) = key_presses.remove(&code) {
-                                let duration = press_time.elapsed();
-                                if duration >= long_press_threshold {
-                                    // Long press
-                                    if let Some(ref act) = lp_act {
+                            // If a different key is pressed while a tap is pending, flush the pending tap immediately
+                            if let Some((pending_code, _, _)) = pending_tap {
+                                if pending_code != code {
+                                    if let Some((_, _, act)) = pending_tap.take() {
                                         execute_action(
-                                            act,
+                                            &act,
                                             &uinput,
                                             &mouse,
                                             &active_mode,
                                             &config_arc,
+                                            &shell_bridge,
                                         );
                                     }
+                                }
+                            }
+
+                            if let Some(dir) = mouse_dir {
+                                mouse.start_motion(dir);
+                            }
+
+                            // If button has neither long press nor double tap, fire immediately on press
+                            if !has_long_or_dt && mouse_dir.is_none() {
+                                if let Some(ref act) = tap_act {
+                                    execute_action(
+                                        act,
+                                        &uinput,
+                                        &mouse,
+                                        &active_mode,
+                                        &config_arc,
+                                        &shell_bridge,
+                                    );
+                                }
+                            }
+
+                            key_presses.insert(
+                                code,
+                                KeyPressState {
+                                    start: Instant::now(),
+                                    long_fired: false,
+                                    threshold: long_press_threshold,
+                                    has_long_or_dt,
+                                    long_act: lp_act,
+                                    tap_act,
+                                    dt_act,
+                                    mouse_dir,
+                                    is_scrolling: false,
+                                },
+                            );
+                        } else if value == 0 {
+                            // Key up
+                            if let Some(state) = key_presses.remove(&code) {
+                                if let Some(dir) = state.mouse_dir {
+                                    mouse.stop_motion(dir);
+                                }
+
+                                if state.is_scrolling {
+                                    mouse.stop_scroll();
+                                }
+
+                                if state.long_fired {
+                                    // Long press already fired while holding
                                     last_released = None;
-                                } else {
-                                    // Check double-tap
+                                } else if state.has_long_or_dt {
+                                    // Released before hold threshold: check double tap
                                     let is_dt = if let Some((prev_code, prev_time)) = last_released {
                                         prev_code == code
                                             && prev_time.elapsed() < Duration::from_millis(280)
@@ -889,27 +947,38 @@ pub fn run_remote_controller(
                                         false
                                     };
 
-                                    if is_dt && dt_act.is_some() {
+                                    if is_dt && state.dt_act.is_some() {
+                                        pending_tap = None;
                                         execute_action(
-                                            dt_act.as_ref().unwrap(),
+                                            state.dt_act.as_ref().unwrap(),
                                             &uinput,
                                             &mouse,
                                             &active_mode,
                                             &config_arc,
+                                            &shell_bridge,
                                         );
                                         last_released = None;
-                                    } else if let Some(ref act) = tap_act {
-                                        if mouse_dir.is_none() {
-                                            execute_action(
-                                                act,
-                                                &uinput,
-                                                &mouse,
-                                                &active_mode,
-                                                &config_arc,
-                                            );
+                                    } else if let Some(ref act) = state.tap_act {
+                                        if state.mouse_dir.is_none() {
+                                            if state.dt_act.is_some() {
+                                                // Defer tap until double-tap window expires so double-tap doesn't trigger tap first
+                                                pending_tap = Some((code, Instant::now(), act.clone()));
+                                            } else {
+                                                execute_action(
+                                                    act,
+                                                    &uinput,
+                                                    &mouse,
+                                                    &active_mode,
+                                                    &config_arc,
+                                                    &shell_bridge,
+                                                );
+                                            }
                                         }
                                         last_released = Some((code, Instant::now()));
                                     }
+                                } else {
+                                    // Simple tap was already executed on key down
+                                    last_released = Some((code, Instant::now()));
                                 }
                             }
                         }
@@ -919,6 +988,11 @@ pub fn run_remote_controller(
                     eprintln!("[RemoteController] Device read error/disconnected: {}", e);
                     mouse.stop_all();
                     crate::set_portal_background_status("Searching for remote...");
+                    {
+                        let cur = active_mode.lock().unwrap().clone();
+                        let title = crate::get_mode_title(&cur);
+                        shell_bridge.set_pilot_state(&cur, &title, false, "idle");
+                    }
                     break;
                 }
             }
@@ -935,6 +1009,7 @@ pub fn run_remote_controller(
     }
 
     mouse.stop_all();
+    crate::system_actions::ensure_screen_on();
     eprintln!("[RemoteController] Remote controller stopped.");
     Ok(())
 }
@@ -956,15 +1031,6 @@ mod tests {
         assert_eq!(parse_key_str("KEY_PLAYPAUSE"), Some(Key::KEY_PLAYPAUSE));
         assert_eq!(parse_key_str("space"), Some(Key::KEY_SPACE));
         assert_eq!(parse_key_str("invalid_key_xyz"), None);
-    }
-
-    #[test]
-    fn test_parse_mouse_dir() {
-        assert_eq!(parse_mouse_dir("mouse:move_up"), Some(MouseDirection::Up));
-        assert_eq!(parse_mouse_dir("action:mouse_move_down"), Some(MouseDirection::Down));
-        assert_eq!(parse_mouse_dir("mouse:move_left"), Some(MouseDirection::Left));
-        assert_eq!(parse_mouse_dir("action:mouse_move_right"), Some(MouseDirection::Right));
-        assert_eq!(parse_mouse_dir("key:KEY_ENTER"), None);
     }
 
     #[test]

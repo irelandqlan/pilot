@@ -21,7 +21,6 @@ scroll_step = 2
 [voice]
 enabled = true
 model = "medium.en"
-paste_method = "keystrokes"
 min_duration_sec = 0.35
 auto_spacing = true
 device = "cuda"
@@ -43,7 +42,7 @@ KEY_VOLUMEUP = "key:KEY_VOLUMEUP"
 [mode.media.KEY_BACK]
 double_tap = "keys:KEY_LEFTCTRL+KEY_BACKSPACE"
 long_press = "action:close_window"
-tap = "key:KEY_ESC"
+tap = "action:smart_back"
 
 [mode.media.KEY_COFFEE]
 long_press = "action:suspend"
@@ -58,8 +57,8 @@ long_press = "action:suspend"
 tap = "action:screen_off"
 
 [mode.media.KEY_SELECT]
-long_press = "key:KEY_ENTER"
-tap = "key:KEY_SPACE"
+long_press = "action:smart_ok_alt"
+tap = "action:smart_ok"
 
 [mode.media.KEY_UP]
 long_press = "action:scroll_up"

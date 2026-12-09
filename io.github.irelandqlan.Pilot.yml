@@ -24,10 +24,19 @@ finish-args:
   - --own-name=org.atvvoice.chromecast-remote
   - --own-name=org.local.Dictation
 
-  # Portals & Notifications
+  # Portals, Notifications & Pilot GNOME Shell Extension Bridge
   - --talk-name=org.freedesktop.portal.Background
   - --talk-name=org.freedesktop.portal.Desktop
   - --talk-name=org.freedesktop.Notifications
+  - --talk-name=io.github.irelandqlan.Pilot.Shell
+
+  # System actions, session management & host execution
+  - --system-talk-name=org.freedesktop.login1
+  - --talk-name=org.gnome.ScreenSaver
+  - --talk-name=org.gnome.Mutter.DisplayConfig
+  - --talk-name=org.gnome.Settings
+  - --talk-name=org.gnome.ControlCenter
+  - --talk-name=org.freedesktop.Flatpak
 
   # Configuration & Cache storage
   - --filesystem=xdg-config/pilot:create
