@@ -51,6 +51,8 @@ It pairs low-latency background input and speech daemons with a native Libadwait
   - Automatically reconnects and re-grabs the remote whenever Bluetooth connects, disconnects, or wakes from suspend.
 - **Interactive Libadwaita GUI**:
   - Visual remote simulator providing live feedback as you press physical buttons, with direct per-layer configuration.
+- **Optional GNOME Shell Integration**:
+  - Works completely standalone with built-in fallbacks; when the optional companion GNOME Shell extension is installed, Pilot automatically enables context-aware Smart OK/Back actions and native GNOME OSD feedback.
 
 ## Installation
 

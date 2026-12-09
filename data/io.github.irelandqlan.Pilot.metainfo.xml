@@ -30,6 +30,17 @@
     <binary>pilot</binary>
   </provides>
   <releases>
+    <release version="0.3.0" date="2026-12-09">
+      <description>
+        <ul>
+          <li>Instant-apply settings with diff-based 0ms hot-reload and targeted background restarts</li>
+          <li>Anti-softlock monitor on/off toggle via Mutter DisplayConfig D-Bus</li>
+          <li>Optional GNOME Shell extension bridge for context-aware Smart OK/Back and native OSDs</li>
+          <li>Modular Rust architecture and GNOME HIG UI polish</li>
+          <li>Hardened voice dictation lifecycle and Flatpak system actions</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-10-05" />
     <release version="0.1.0" date="2026-10-04" />
   </releases>
