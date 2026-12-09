@@ -197,7 +197,7 @@ def create_uinput_typist():
         except Exception as e:
             logger.warning(f"UInput creation attempt {attempt+1} failed: {e}. Retrying...")
             time.sleep(0.5)
-    logger.error("Could not create UInput device. Fallback to wl-copy only.")
+    logger.error("Could not create UInput device. Voice typing requires /dev/uinput access.")
     return None
 
 class VoiceDaemon:
@@ -205,7 +205,6 @@ class VoiceDaemon:
         self.config = load_voice_config()
         self.enabled = self.config.get("enabled", True)
         self.model_name = self.config.get("model", "medium.en")
-        self.paste_method = self.config.get("paste_method", "keystrokes")
         self.min_duration = self.config.get("min_duration_sec", 0.35)
         self.device = self.config.get("device", "cuda")
         self.compute_type = self.config.get("compute_type", "float16")
@@ -216,9 +215,14 @@ class VoiceDaemon:
         self.model_loading = False
         self.model_load_error = None
         self.record_process = None
+        self.record_wav_path = None
         self.record_start_time = 0.0
-        self.temp_wav = os.path.join(tempfile.gettempdir(), "chromecast_voice_input.wav")
+        self.record_seq = 0
+        self.temp_dir = tempfile.gettempdir()
         self.lock = threading.Lock()
+        self.transcribe_lock = threading.Lock()
+        self.dbus_bus = None
+        self.dbus_loop = None
         self.is_running = True
 
         signal.signal(signal.SIGINT, self._handle_signal)
@@ -301,16 +305,67 @@ class VoiceDaemon:
         finally:
             self.model_loading = False
 
+    def _shell_osd(self, icon_name: str, label: str):
+        """Show a native GNOME OSD via Pilot's Shell extension if available (non-blocking, no subprocess)."""
+        bus = self.dbus_bus
+        loop = self.dbus_loop
+        if bus is None or loop is None:
+            return
+        try:
+            from dbus_fast import Message, MessageType
+
+            async def _send():
+                try:
+                    msg = Message(
+                        destination="io.github.irelandqlan.Pilot.Shell",
+                        path="/io/github/irelandqlan/Pilot/Shell",
+                        interface="io.github.irelandqlan.Pilot.Shell",
+                        member="ShowOsd",
+                        signature="ss",
+                        body=[icon_name, label],
+                    )
+                    await bus.call(msg)
+                except Exception:
+                    pass
+
+            asyncio_mod = __import__("asyncio")
+            asyncio_mod.run_coroutine_threadsafe(_send(), loop)
+        except Exception:
+            pass
+
+    def _cleanup_record_process_locked(self, proc, wav_path):
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+        if wav_path and os.path.exists(wav_path):
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
+
     def start_recording(self, target_source=None):
         with self.lock:
             if self.record_process is not None:
-                return
+                if self.record_process.poll() is None and (time.time() - self.record_start_time) < 60.0:
+                    return
+                # Previous pw-record died early or got wedged without a stop signal; recover cleanly
+                logger.warning("Cleaning up stale/dead recording process before starting new recording.")
+                self._cleanup_record_process_locked(self.record_process, self.record_wav_path)
+                self.record_process = None
+                self.record_wav_path = None
 
-            if os.path.exists(self.temp_wav):
-                try:
-                    os.remove(self.temp_wav)
-                except OSError:
-                    pass
+            self.record_seq += 1
+            wav_path = os.path.join(
+                self.temp_dir,
+                f"pilot_voice_{os.getpid()}_{self.record_seq}.wav",
+            )
 
             cmd = ["pw-record"]
             if target_source:
@@ -318,7 +373,7 @@ class VoiceDaemon:
             else:
                 # Default to atvvoice remote mic if available
                 cmd.extend(["--target", "atvvoice-chromecast-remote"])
-            cmd.append(self.temp_wav)
+            cmd.append(wav_path)
 
             logger.info("Recording voice input...")
             self.record_start_time = time.time()
@@ -326,41 +381,72 @@ class VoiceDaemon:
                 self.record_process = subprocess.Popen(
                     cmd,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
+                    stderr=subprocess.PIPE,
                 )
+                self.record_wav_path = wav_path
+                self._shell_osd("audio-input-microphone-symbolic", "Listening…")
             except Exception as e:
                 logger.error(f"Failed to run pw-record: {e}")
                 self.record_process = None
+                self.record_wav_path = None
 
     def stop_and_transcribe(self):
         proc = None
+        wav_path = None
         duration = 0.0
         with self.lock:
             if self.record_process is None:
                 return
             proc = self.record_process
+            wav_path = self.record_wav_path
             self.record_process = None
+            self.record_wav_path = None
             duration = time.time() - self.record_start_time
 
         logger.info(f"Recording stopped. Duration: {duration:.2f}s")
         if proc:
             try:
-                proc.terminate()
-                proc.wait(timeout=1.0)
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=0.5)
                 except Exception:
                     pass
+            try:
+                if proc.stderr is not None:
+                    err_bytes = proc.stderr.read()
+                    proc.stderr.close()
+                    if proc.returncode not in (0, -15, None) and err_bytes:
+                        logger.warning(f"pw-record stderr (rc={proc.returncode}): {err_bytes.decode('utf-8', 'replace').strip()}")
+            except Exception:
+                pass
 
         if duration < self.min_duration:
             logger.info(f"Ignored: duration ({duration:.2f}s) < threshold ({self.min_duration}s).")
+            if wav_path and os.path.exists(wav_path):
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
             return
 
-        threading.Thread(target=self._transcribe_worker, daemon=True).start()
+        if not wav_path or not os.path.exists(wav_path) or os.path.getsize(wav_path) <= 44:
+            logger.warning("Ignored: recorded WAV is missing or empty.")
+            if wav_path and os.path.exists(wav_path):
+                try:
+                    os.remove(wav_path)
+                except OSError:
+                    pass
+            return
 
-    def _transcribe_worker(self):
-        if not os.path.exists(self.temp_wav):
+        self._shell_osd("document-edit-symbolic", "Transcribing…")
+        threading.Thread(target=self._transcribe_worker, args=(wav_path,), daemon=True).start()
+
+    def _transcribe_worker(self, wav_path: str):
+        if not os.path.exists(wav_path):
             return
 
         if self.model is None:
@@ -370,6 +456,10 @@ class VoiceDaemon:
                 logger.warning("Whisper model is still loading, please wait...")
             else:
                 logger.error("Whisper model is not available.")
+            try:
+                os.remove(wav_path)
+            except OSError:
+                pass
             return
 
         try:
@@ -377,37 +467,40 @@ class VoiceDaemon:
             try:
                 import wave
                 import numpy as np
-                with wave.open(self.temp_wav, "rb") as wf:
+                with wave.open(wav_path, "rb") as wf:
                     params = wf.getparams()
                     frames = wf.readframes(wf.getnframes())
-                if frames:
-                    samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
-                    samples = samples - np.mean(samples)
-                    max_abs = np.max(np.abs(samples))
-                    if max_abs > 0:
-                        samples = (samples / max_abs) * 28000.0
-                    with wave.open(self.temp_wav, "wb") as wf:
-                        wf.setparams(params)
-                        wf.writeframes(samples.astype(np.int16).tobytes())
+                if not frames:
+                    logger.warning("Recorded WAV contains 0 audio frames.")
+                    return
+                samples = np.frombuffer(frames, dtype=np.int16).astype(np.float32)
+                samples = samples - np.mean(samples)
+                max_abs = np.max(np.abs(samples))
+                if max_abs > 0:
+                    samples = (samples / max_abs) * 28000.0
+                with wave.open(wav_path, "wb") as wf:
+                    wf.setparams(params)
+                    wf.writeframes(samples.astype(np.int16).tobytes())
             except Exception as e:
                 logger.warning(f"Audio cleanup warning: {e}")
 
             debug_path = str(Path(__file__).resolve().parent / "debug_last_voice.wav")
             try:
-                shutil.copyfile(self.temp_wav, debug_path)
+                shutil.copyfile(wav_path, debug_path)
             except Exception:
                 pass
 
             t0 = time.time()
-            segments, _ = self.model.transcribe(
-                self.temp_wav,
-                beam_size=1,
-                temperature=0.0,
-                condition_on_previous_text=False,
-                vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=250)
-            )
-            text = " ".join(seg.text for seg in segments).strip()
+            with self.transcribe_lock:
+                segments, _ = self.model.transcribe(
+                    wav_path,
+                    beam_size=1,
+                    temperature=0.0,
+                    condition_on_previous_text=False,
+                    vad_filter=True,
+                    vad_parameters=dict(min_silence_duration_ms=250)
+                )
+                text = " ".join(seg.text for seg in segments).strip()
             elapsed = time.time() - t0
             logger.info(f"Transcribed in {elapsed:.2f}s: '{text}'")
 
@@ -421,21 +514,23 @@ class VoiceDaemon:
             if self.device == "cuda" and any(k in err_msg.lower() for k in ["cuda", "cublas", "out of memory", "cudnn"]):
                 logger.warning("CUDA error during transcription. Re-initializing Whisper model on CPU (int8) as fallback...")
                 try:
-                    self.device = "cpu"
-                    self.compute_type = "int8"
-                    from faster_whisper import WhisperModel
-                    self.model = WhisperModel(self.model_name, device="cpu", compute_type="int8", cpu_threads=6)
-                    logger.info("Successfully re-initialized Whisper model on CPU. Retrying transcription...")
-                    segments, _ = self.model.transcribe(
-                        self.temp_wav,
-                        beam_size=1,
-                        temperature=0.0,
-                        condition_on_previous_text=False,
-                        vad_filter=True,
-                        vad_parameters=dict(min_silence_duration_ms=250)
-                    )
-                    text = " ".join(seg.text for seg in segments).strip()
-                    elapsed = time.time() - t0
+                    with self.transcribe_lock:
+                        self.device = "cpu"
+                        self.compute_type = "int8"
+                        from faster_whisper import WhisperModel
+                        self.model = WhisperModel(self.model_name, device="cpu", compute_type="int8", cpu_threads=6)
+                        logger.info("Successfully re-initialized Whisper model on CPU. Retrying transcription...")
+                        t1 = time.time()
+                        segments, _ = self.model.transcribe(
+                            wav_path,
+                            beam_size=1,
+                            temperature=0.0,
+                            condition_on_previous_text=False,
+                            vad_filter=True,
+                            vad_parameters=dict(min_silence_duration_ms=250)
+                        )
+                        text = " ".join(seg.text for seg in segments).strip()
+                    elapsed = time.time() - t1
                     logger.info(f"Transcribed (CPU fallback) in {elapsed:.2f}s: '{text}'")
                     if text:
                         if self.auto_spacing and not text.endswith(" "):
@@ -444,61 +539,47 @@ class VoiceDaemon:
                 except Exception as fallback_err:
                     logger.error(f"Fallback transcription on CPU also failed: {fallback_err}")
         finally:
-            if os.path.exists(self.temp_wav):
+            if os.path.exists(wav_path):
                 try:
-                    os.remove(self.temp_wav)
+                    os.remove(wav_path)
                 except OSError:
                     pass
 
     def type_text(self, text: str):
-        if self.paste_method == "keystrokes" and self.uinput:
-            logger.info(f"Typing text via keystrokes: '{text}'")
-            # Normalize smart punctuation and symbols produced by Whisper
-            text = (
-                text.replace("“", "\"")
-                    .replace("”", "\"")
-                    .replace("‘", "'")
-                    .replace("’", "'")
-                    .replace("—", "-")
-                    .replace("–", "-")
-                    .replace("…", "...")
-            )
-            for char in text:
-                if char in CHAR_MAP:
-                    code, shift = CHAR_MAP[char]
-                    if shift:
-                        self.uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 1)
-                        self.uinput.syn()
-                        time.sleep(0.003)
-                    self.uinput.write(ecodes.EV_KEY, code, 1)
+        if not self.uinput:
+            logger.error("Cannot type transcribed text: virtual UInput keyboard is unavailable.")
+            return
+
+        logger.info(f"Typing text via keystrokes: '{text}'")
+        # Normalize smart punctuation and symbols produced by Whisper
+        text = (
+            text.replace("“", "\"")
+                .replace("”", "\"")
+                .replace("‘", "'")
+                .replace("’", "'")
+                .replace("—", "-")
+                .replace("–", "-")
+                .replace("…", "...")
+        )
+        for char in text:
+            if char in CHAR_MAP:
+                code, shift = CHAR_MAP[char]
+                if shift:
+                    self.uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 1)
                     self.uinput.syn()
-                    time.sleep(0.012)
-                    self.uinput.write(ecodes.EV_KEY, code, 0)
+                    time.sleep(0.003)
+                self.uinput.write(ecodes.EV_KEY, code, 1)
+                self.uinput.syn()
+                time.sleep(0.012)
+                self.uinput.write(ecodes.EV_KEY, code, 0)
+                self.uinput.syn()
+                if shift:
+                    time.sleep(0.003)
+                    self.uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 0)
                     self.uinput.syn()
-                    if shift:
-                        time.sleep(0.003)
-                        self.uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTSHIFT, 0)
-                        self.uinput.syn()
-                    time.sleep(0.006)
-                else:
-                    logger.debug(f"Skipping unmapped character: {repr(char)}")
-        else:
-            logger.info(f"Pasting text via clipboard: '{text}'")
-            if shutil.which("wl-copy"):
-                try:
-                    p = subprocess.Popen(["wl-copy", "--", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    p.wait(timeout=1.0)
-                    time.sleep(0.04)
-                    if self.uinput:
-                        self.uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTCTRL, 1)
-                        self.uinput.write(ecodes.EV_KEY, ecodes.KEY_V, 1)
-                        self.uinput.syn()
-                        time.sleep(0.05)
-                        self.uinput.write(ecodes.EV_KEY, ecodes.KEY_V, 0)
-                        self.uinput.write(ecodes.EV_KEY, ecodes.KEY_LEFTCTRL, 0)
-                        self.uinput.syn()
-                except Exception as e:
-                    logger.error(f"Failed to paste text: {e}")
+                time.sleep(0.006)
+            else:
+                logger.debug(f"Skipping unmapped character: {repr(char)}")
 
     def _broadcast_event(self, key_name: str, state: int):
         try:
@@ -562,29 +643,50 @@ class VoiceDaemon:
                     return "idle"
 
             async def main_loop():
+                from dbus_fast import Message, MessageType, NameFlag
+
                 bus = await MessageBus(bus_type=BusType.SESSION).connect()
+                daemon.dbus_bus = bus
+
                 # Export Dictation service
                 dictation_iface = DictationInterface()
                 bus.export("/org/local/Dictation", dictation_iface)
-                await bus.request_name("org.local.Dictation")
+                await bus.request_name(
+                    "org.local.Dictation",
+                    NameFlag.ALLOW_REPLACEMENT | NameFlag.REPLACE_EXISTING,
+                )
                 logger.info("Exported org.local.Dictation on D-Bus session bus.")
 
-                # Subscribe to ATVVoice signals
-                while daemon.is_running:
-                    try:
-                        intro = await bus.introspect("org.atvvoice.chromecast-remote", "/org/atvvoice/Daemon")
-                        proxy = bus.get_proxy_object("org.atvvoice.chromecast-remote", "/org/atvvoice/Daemon", intro)
-                        iface = proxy.get_interface("org.atvvoice.Daemon")
-                        iface.on_mic_state_changed(daemon._handle_mic_state_str)
-                        logger.info("Subscribed to ATVVoice MicStateChanged signals.")
-                        await bus.wait_for_disconnect()
-                        break
-                    except Exception as err:
-                        logger.debug(f"Waiting for ATVVoice service on D-Bus: {err}")
-                        await asyncio.sleep(2.0)
+                # Subscribe to ALL ATVVoice MicStateChanged signals by interface+member
+                # (resilient to atvvoice starting late, reconnecting, or restarting).
+                def _on_dbus_msg(msg):
+                    if (
+                        msg.message_type == MessageType.SIGNAL
+                        and msg.interface == "org.atvvoice.Daemon"
+                        and msg.member == "MicStateChanged"
+                        and msg.body
+                    ):
+                        daemon._handle_mic_state_str(str(msg.body[0]))
+                    return False
+
+                bus.add_message_handler(_on_dbus_msg)
+                match_rule = "type='signal',interface='org.atvvoice.Daemon',member='MicStateChanged'"
+                await bus.call(
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="AddMatch",
+                        signature="s",
+                        body=[match_rule],
+                    )
+                )
+                logger.info("Subscribed to ATVVoice MicStateChanged signals (wildcard match).")
+                await bus.wait_for_disconnect()
 
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
+            daemon.dbus_loop = loop
             loop.run_until_complete(main_loop())
         except Exception as e:
             logger.error(f"D-Bus service error: {e}")
