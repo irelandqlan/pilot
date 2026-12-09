@@ -3,7 +3,7 @@
 
   # Pilot
 
-  A GTK4 and Libadwaita hardware controller and voice dictation suite for the Linux desktop.
+  Use your Google Chromecast remote with GNOME as both a keyboard and mouse.
 
   <p>
     <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2021-ea6344?style=flat&logo=rust&logoColor=white" alt="Rust"></a>
@@ -23,67 +23,40 @@
 <br>
 
 > [!NOTE]
-> Designed specifically for the **Chromecast with Google TV Voice Remote** (over Bluetooth) on GNOME / Linux.
+> Just designed for the **Chromecast with Google TV Voice Remote** (over Bluetooth) on GNOME / Linux. If you're dedicated enough to let Claude/Gemini make you a "summary" of all the device keycodes and quirks of another remote that you think would fit well in this app, feel free to make an issue request with that.
 
 ---
 
 ## About
 
-**Pilot** turns your Chromecast with Google TV Bluetooth remote into a full PC media controller, smooth virtual mouse, and push-to-talk voice typing device.
+**Pilot** gives you the ability to map the buttons on your chromecast remote to things that are actually useful. I noticed at one point that it was possible to pair it via bluetooth to my system, and thus i went down a bit of a rabbit hole figuring out exactly what it _can_ do, and what properties it exposes. Turns out, quite a lot! The assistant button has the weird quirk of sending strange codes that allow you to use the remote as a microphone when pressed (none of the other buttons can do this). Also every other button sends _relatively_ normal keycodes (the technical names are a bit misleading, though), so they're remappable! 
 
-It pairs low-latency background input and speech daemons with a native Libadwaita settings application for button remapping, mouse acceleration tuning, and live visual testing.
 
 ## Features
 
-- **Customizable Multi-Layer Profiles**:
-  - Fully customizable button mapping layers (shipped with Layer 1: Media and Layer 2: Mouse as the default configuration).
-  - Add, duplicate, and delete custom layers directly in the Settings app or config file.
-  - Cycle through layers or jump directly to specific profiles using any mapped button.
-  - Support for tap, hold (long-press), and double-tap actions across all buttons for keys, key combinations, mouse clicks, shell commands, or system actions.
-- **Virtual Mouse & Smooth Acceleration**:
-  - Emulates an accelerated virtual mouse pointer with configurable base speed, maximum speed, exponential curves, and scroll steps.
-- **Whisper Voice Dictation**:
-  - Hold the Assistant button to stream speech directly into local faster-whisper inference (with CUDA GPU acceleration or CPU) and auto-type into the active window.
-- **GNOME Background Apps Integration**:
-  - Closing the settings window keeps Pilot active in the GNOME 44+ Quick Settings "Background Apps" drawer.
-  - Clicking the **`X`** in Background Apps terminates Pilot and cleanly shuts down all background workers in one click.
-- **Sleep & Wake Resilient**:
-  - Automatically reconnects and re-grabs the remote whenever Bluetooth connects, disconnects, or wakes from suspend.
-- **Interactive Libadwaita GUI**:
-  - Visual remote simulator providing live feedback as you press physical buttons, with direct per-layer configuration.
-- **Optional GNOME Shell Integration**:
-  - Works completely standalone with built-in fallbacks; when the optional companion GNOME Shell extension is installed, Pilot automatically enables context-aware Smart OK/Back actions and native GNOME OSD feedback.
+- Automatic remote detection etc (from what i've seen it should just work, feel free to make an issue in the issue tracker if it doesn't)
+- Written in Rust for hopefully a faster experience (startup time should be FAST)
+- Layers for extended controls, with visual/audio feedback
+- Voice typing with the Assistant button and a local Whisper model
+- Direct mouse control
+- Stable, notices when your remote disconnects/reconnects
+- Optional GNOME shell integration for context based actions (smart actions, GNOME OSD)
+- Little remote tester to look at the buttons on your remote and click them to remap them (with hold/doubletap/press actions and all the customizability you could want)
 
 ## Installation
 
 ### Flatpak
 Build and install Pilot into your user Flatpak environment:
 ```bash
-just flatpak
+just pkg flatpak install
 # or build a standalone bundle in dist/
-just flatpak-bundle
+just pkg flatpak bundle
 ```
 Run with:
 ```bash
 flatpak run io.github.irelandqlan.Pilot
 # or via command runner
-just flatpak-run
-```
-
-## Quick Start
-
-Launch the Settings GUI:
-```bash
-pilot
-# or via command runner
-just run
-```
-
-Inspect process status, Bluetooth pairing, and `/dev/uinput` permissions:
-```bash
-pilot-ctl status
-# or via command runner
-just status
+just run flatpak
 ```
 
 For full setup instructions and hardware permissions, see the [Installation Guide](docs/INSTALL.md).
