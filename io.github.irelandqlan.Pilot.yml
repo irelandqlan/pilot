@@ -72,3 +72,12 @@ modules:
     sources:
       - type: dir
         path: .
+        skip:
+          - target
+          - .flatpak-builder
+          - build
+          - build-dir
+          - venv
+          - models
+          - __pycache__
+          - .git

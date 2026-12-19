@@ -48,15 +48,15 @@
 ### Flatpak
 Build and install Pilot into your user Flatpak environment:
 ```bash
-just pkg flatpak install
+just flatpak build
 # or build a standalone bundle in dist/
-just pkg flatpak bundle
+just flatpak bundle
 ```
 Run with:
 ```bash
 flatpak run io.github.irelandqlan.Pilot
 # or via command runner
-just run flatpak
+just flatpak run
 ```
 
 For full setup instructions and hardware permissions, see the [Installation Guide](docs/INSTALL.md).

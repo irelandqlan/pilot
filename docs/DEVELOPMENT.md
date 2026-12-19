@@ -7,7 +7,8 @@ Welcome to developing **Pilot**.
 ```
 pilot/
 ├── Cargo.toml / Cargo.lock       # Rust build specification
-├── Justfile                      # Command runner for development and release workflows
+├── justfile                      # Command runner entry point + module imports
+├── just/                         # Modular just recipes (flatpak, release, service)
 ├── io.github.irelandqlan.Pilot.yml  # Flatpak application manifest
 ├── config.toml                   # Master default configuration file
 ├── src/                          # Native Rust GUI & Remote Controller Engine
@@ -62,7 +63,7 @@ just check
 ### Compiling Optimized Release
 
 ```bash
-just build-release
+just build
 ```
 
 ---
@@ -72,13 +73,13 @@ just build-release
 ### Flatpak
 ```bash
 # Build and install locally for testing
-just flatpak
+just flatpak build
 
 # Run the installed Flatpak
-just flatpak-run
+just flatpak run
 
 # Build standalone distribution bundle (.flatpak file in dist/)
-just flatpak-bundle
+just flatpak bundle
 ```
 
 ---
@@ -88,10 +89,11 @@ just flatpak-bundle
 Inspect and control Pilot and background workers during development:
 
 ```bash
-just status      # Inspect active processes, Bluetooth status, and uinput permissions
-just restart     # Restart Pilot and background workers
-just stop        # Stop Pilot and background workers
-just logs        # Follow logs (systemd / journalctl)
+just service status   # Inspect active processes, Bluetooth status, and uinput permissions
+just service start    # Start Pilot and background workers
+just service restart  # Restart Pilot and background workers
+just service stop     # Stop Pilot and background workers
+just service logs     # Follow logs (systemd / journalctl)
 ```
 
 ---
@@ -106,12 +108,17 @@ Pilot follows the standard branching and release model:
 
 When changes on `develop` are verified:
 ```bash
-just merge-to-master
+just release sync
 ```
 
 ### Creating Releases
 
 Automate version bumping across `Cargo.toml`, `Cargo.lock`, and AppStream metadata, with Git tagging and publishing:
 ```bash
-just release 0.3.0
+just release create 0.3.0
+```
+
+To roll back an interrupted or failed release:
+```bash
+just release abort [version]
 ```

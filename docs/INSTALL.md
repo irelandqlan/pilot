@@ -37,17 +37,17 @@ Pilot integrates seamlessly with GNOME Quick Settings "Background Apps" when run
 
 ```bash
 # Build and install directly into your user Flatpak environment
-just flatpak
+just flatpak build
 
 # Run Pilot
-just flatpak-run
+just flatpak run
 # or
 flatpak run io.github.irelandqlan.Pilot
 ```
 
 To generate a standalone `.flatpak` bundle for offline distribution:
 ```bash
-just flatpak-bundle
+just flatpak bundle
 ```
 The resulting bundle is written to `dist/pilot-v<version>.flatpak`.
 
@@ -58,7 +58,7 @@ The resulting bundle is written to `dist/pilot-v<version>.flatpak`.
 Inspect Pilot's running state, background workers, Bluetooth connection, and `/dev/uinput` permissions:
 
 ```bash
-just status
+just service status
 # or
 ./bin/pilot-ctl status
 ```

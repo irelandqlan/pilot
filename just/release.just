@@ -1,28 +1,16 @@
-#!/usr/bin/env bash
-# Pilot Release Management Utility
-# Handles creating releases, safely synchronizing branches, and rolling back failed releases.
+# Pilot release & branch management recipes.
 
-set -euo pipefail
+set working-directory := '..'
 
-usage() {
-    local code="${1:-0}"
-    cat << 'EOF'
-Usage: just release <command | version>
+[private]
+default:
+    @just --list release
 
-Release Workflow Commands:
-  just release <version>        Create, tag, and publish release (e.g. 0.2.1)
-  just release create <version> Explicit release creation
-  just release abort [version]  Roll back an interrupted/failed release and restore branch
-  just release sync             Safely merge 'develop' into 'master' and push
+# Safely merge develop into master and push
+sync:
+    #!/usr/bin/env bash
+    set -euo pipefail
 
-Examples:
-  just release 0.2.1            # Tests, bumps version, commits, tags, and pushes v0.2.1
-  just release abort            # Restores working tree, deletes unpushed tag, returns to develop
-EOF
-    exit "$code"
-}
-
-cmd_sync() {
     echo "==> Checking git working directory..."
     if ! git diff-index --quiet HEAD --; then
         echo "Error: You have uncommitted changes. Please commit or stash them before merging."
@@ -54,30 +42,27 @@ cmd_sync() {
     echo "==> Switching back to develop..."
     git checkout develop
     echo "Successfully merged develop into master!"
-}
 
-cmd_abort() {
-    local target_ver="${1:-}"
-    local target_tag=""
+# Roll back an interrupted/failed release and restore branch
+abort version="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    target_ver="{{version}}"
+    target_tag=""
     if [ -n "$target_ver" ]; then
-        target_tag="${target_ver#v}"
-        target_tag="v${target_tag}"
+        target_tag="v${target_ver#v}"
     fi
 
     echo "==> Aborting / rolling back release state..."
 
-    # 1. Restore uncommitted changes to release version files
     echo "==> Restoring uncommitted release file changes..."
     git checkout -- Cargo.toml Cargo.lock data/io.github.irelandqlan.Pilot.metainfo.xml 2>/dev/null || true
 
-    # 2. Check if current HEAD has an unpushed release bump commit
-    local current_branch
     current_branch=$(git rev-parse --abbrev-ref HEAD)
-    local commit_msg
     commit_msg=$(git log -1 --pretty=%B 2>/dev/null || true)
     if [[ "$commit_msg" =~ ^chore:\ bump\ version\ to ]]; then
         if git rev-parse --verify "origin/${current_branch}" >/dev/null 2>&1; then
-            local local_rev remote_rev
             local_rev=$(git rev-parse HEAD)
             remote_rev=$(git rev-parse "origin/${current_branch}")
             if [ "$local_rev" != "$remote_rev" ] && git merge-base --is-ancestor "origin/${current_branch}" HEAD; then
@@ -90,13 +75,10 @@ cmd_abort() {
         fi
     fi
 
-    # 3. Check if master has an unpushed release bump commit even if currently on develop
     if [ "$current_branch" != "master" ] && git rev-parse --verify master >/dev/null 2>&1; then
-        local master_msg
         master_msg=$(git log -1 --pretty=%B master 2>/dev/null || true)
         if [[ "$master_msg" =~ ^chore:\ bump\ version\ to ]]; then
             if git rev-parse --verify origin/master >/dev/null 2>&1; then
-                local m_local m_remote
                 m_local=$(git rev-parse master)
                 m_remote=$(git rev-parse origin/master)
                 if [ "$m_local" != "$m_remote" ] && git merge-base --is-ancestor origin/master master; then
@@ -107,7 +89,6 @@ cmd_abort() {
         fi
     fi
 
-    # 4. Remove local release tag(s)
     if [ -n "$target_tag" ]; then
         if git rev-parse "$target_tag" >/dev/null 2>&1; then
             echo "==> Deleting local tag $target_tag..."
@@ -124,13 +105,11 @@ cmd_abort() {
         done
     fi
 
-    # 5. Return to develop branch if currently on master
     if [ "$current_branch" = "master" ] && git rev-parse --verify develop >/dev/null 2>&1; then
         echo "==> Switching back to 'develop' branch..."
         git checkout develop
     fi
 
-    # 6. Clean build artifacts and packaging outputs
     echo "==> Cleaning release build directories..."
     rm -rf build dist .flatpak-builder
 
@@ -138,49 +117,40 @@ cmd_abort() {
     echo "Release aborted and workspace cleaned successfully."
     echo "Current branch: $(git rev-parse --abbrev-ref HEAD)"
     git status --short
-}
 
-RELEASE_SUCCESS="false"
-RELEASE_VERSION=""
-ORIGINAL_BRANCH=""
+# Create, tag, and publish a release (e.g.: just release create 0.2.1)
+create version:
+    #!/usr/bin/env bash
+    set -euo pipefail
 
-cleanup_on_error() {
-    if [ "${RELEASE_SUCCESS:-false}" != "true" ]; then
-        echo ""
-        echo "Warning: Release process interrupted or failed!"
-        local target="${RELEASE_VERSION:-}"
-        local branch="${ORIGINAL_BRANCH:-develop}"
-        if [ -n "$target" ]; then
-            echo "To cleanly roll back changes and return to '${branch}', run:"
-            echo "  just release abort ${target}"
+    raw_ver="{{version}}"
+    version="${raw_ver#v}"
+    tag="v${version}"
+    original_branch=$(git rev-parse --abbrev-ref HEAD)
+    release_success="false"
+
+    cleanup_on_error() {
+        if [ "${release_success:-false}" != "true" ]; then
+            echo ""
+            echo "Warning: Release process interrupted or failed!"
+            echo "To cleanly roll back changes and return to '${original_branch:-develop}', run:"
+            echo "  just release abort ${version}"
         fi
-    fi
-}
-trap cleanup_on_error EXIT INT TERM
-
-cmd_create() {
-    local raw_ver="$1"
-    RELEASE_VERSION="${raw_ver#v}"
-    local version="${RELEASE_VERSION}"
-    local tag="v${version}"
-    ORIGINAL_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-    RELEASE_SUCCESS="false"
+    }
+    trap cleanup_on_error EXIT INT TERM
 
     echo "==> Preparing release ${tag}..."
 
-    # Pre-flight check: working tree clean
     if ! git diff-index --quiet HEAD --; then
         echo "Error: Working tree has uncommitted changes. Please commit or stash them first."
         exit 1
     fi
 
-    # Pre-flight check: branch check
-    if [ "$ORIGINAL_BRANCH" != "develop" ] && [ "$ORIGINAL_BRANCH" != "master" ]; then
-        echo "Error: Releases must be triggered from 'develop' or 'master' branch (currently on '$ORIGINAL_BRANCH')."
+    if [ "$original_branch" != "develop" ] && [ "$original_branch" != "master" ]; then
+        echo "Error: Releases must be triggered from 'develop' or 'master' branch (currently on '$original_branch')."
         exit 1
     fi
 
-    # Pre-flight check: ensure tag does not already exist
     if git rev-parse "${tag}" >/dev/null 2>&1; then
         echo "Error: Tag '${tag}' already exists locally! Run 'just release abort ${version}' if this was an interrupted release."
         exit 1
@@ -192,10 +162,9 @@ cmd_create() {
         fi
     fi
 
-    # If starting on develop, merge into master first
-    if [ "$ORIGINAL_BRANCH" = "develop" ]; then
+    if [ "$original_branch" = "develop" ]; then
         echo "==> Merging develop into master first..."
-        cmd_sync
+        just release sync
         git checkout master
     fi
 
@@ -203,19 +172,17 @@ cmd_create() {
     cargo test --quiet
 
     echo "==> Updating version to ${version} in Cargo.toml..."
-    sed -i -E 's/^version = "[^"]*"/version = "'"${version}"'"/' Cargo.toml
+    sed -i -E "s/^version = \"[^\"]*\"/version = \"${version}\"/" Cargo.toml
     cargo check --quiet
 
-    local today
     today=$(date +%Y-%m-%d)
-    local metainfo="data/io.github.irelandqlan.Pilot.metainfo.xml"
+    metainfo="data/io.github.irelandqlan.Pilot.metainfo.xml"
     if [ -f "$metainfo" ] && grep -q "<releases>" "$metainfo"; then
         if ! grep -q "version=\"${version}\"" "$metainfo"; then
             sed -i -E "s|<releases>|<releases>\n    <release version=\"${version}\" date=\"$today\" />|" "$metainfo"
         fi
     fi
 
-    # Commit version bump if there are changes
     git update-index -q --refresh 2>/dev/null || true
     if ! git diff --quiet HEAD -- Cargo.toml Cargo.lock "$metainfo"; then
         echo "==> Committing release bump..."
@@ -233,8 +200,7 @@ cmd_create() {
         git push origin "${tag}"
     fi
 
-    # If release started from develop, merge master back into develop so versions stay in sync
-    if [ "$ORIGINAL_BRANCH" = "develop" ]; then
+    if [ "$original_branch" = "develop" ]; then
         echo "==> Updating develop with the release commit..."
         git checkout develop
         git merge master -m "Merge master into develop after ${tag}"
@@ -243,37 +209,6 @@ cmd_create() {
         fi
     fi
 
-    RELEASE_SUCCESS="true"
+    release_success="true"
     echo ""
     echo "Release ${tag} created and published successfully!"
-}
-
-# Main dispatcher
-ACTION="${1:-help}"
-shift || true
-
-case "$ACTION" in
-    help|--help|-h)
-        usage
-        ;;
-    sync)
-        cmd_sync
-        ;;
-    abort)
-        cmd_abort "${1:-}"
-        ;;
-    create)
-        if [ -z "${1:-}" ]; then
-            echo "Error: Version required. Example: just release create 0.2.1"
-            exit 1
-        fi
-        cmd_create "$1"
-        ;;
-    v[0-9]*|[0-9]*)
-        cmd_create "$ACTION"
-        ;;
-    *)
-        echo "Error: Unknown command or invalid version: $ACTION"
-        usage 1
-        ;;
-esac
