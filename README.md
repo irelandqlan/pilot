@@ -48,6 +48,9 @@
 ### Flatpak
 Build and install Pilot into your user Flatpak environment:
 ```bash
+git clone https://github.com/irelandqlan/pilot.git
+cd pilot
+
 just flatpak build
 # or build a standalone bundle in dist/
 just flatpak bundle

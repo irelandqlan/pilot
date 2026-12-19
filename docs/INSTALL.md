@@ -36,6 +36,9 @@ sudo udevadm trigger
 Pilot integrates seamlessly with GNOME Quick Settings "Background Apps" when running as a Flatpak:
 
 ```bash
+git clone https://github.com/irelandqlan/pilot.git
+cd pilot
+
 # Build and install directly into your user Flatpak environment
 just flatpak build
 
