@@ -33,8 +33,10 @@
     </linearGradient>
   </defs>
 
-  <!-- Background squircle matching Obelisk exactly -->
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#bg-grad)"/>
+  <!-- Squircle base with bottom lip -->
+  <rect x="8" y="12" width="112" height="108" rx="24" fill="#0c0f14"/>
+  <rect x="8" y="8" width="112" height="108" rx="24" fill="url(#bg-grad)"/>
+  <g transform="translate(0, -2)">
 
   <!-- Volume Rocker on right edge -->
   <rect x="84.5" y="31" width="3" height="18" rx="1.5" fill="#d2d7df" filter="url(#shadow)"/>
@@ -68,4 +70,5 @@
   <!-- Center Mic LED indicator dash -->
   <rect x="62.8" y="94" width="2.4" height="1" rx="0.5" fill="#9aa3af"/>
   <circle cx="74" cy="94.5" r="3.4" fill="url(#btn-tray)" filter="url(#btn-shadow)"/>
+  </g>
 </svg>
