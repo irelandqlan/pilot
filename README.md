@@ -25,7 +25,6 @@
 > [!NOTE]
 > Just designed for the **Chromecast with Google TV Voice Remote** (over Bluetooth) on GNOME / Linux. If you're dedicated enough to compile (or use AI to get, I'm not bothered) of all the device keycodes and quirks of another remote that you think would fit well in this app, feel free to make an issue request with that.
 
----
 
 ## About
 
